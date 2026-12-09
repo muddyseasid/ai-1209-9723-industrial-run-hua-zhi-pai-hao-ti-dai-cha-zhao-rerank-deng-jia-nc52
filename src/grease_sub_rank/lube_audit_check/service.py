@@ -117,6 +117,30 @@ class AuditJournal:
                     )
         return updated
 
+    def freeze_batches_for_release(self, batch_ids: Sequence[str], reason: str = "rule_release_switch") -> int:
+        """Flag audit reports of unsettled old-rule batches fenced by a forward release."""
+        frozen_set = {str(bid) for bid in batch_ids}
+        updated = 0
+        with self._lock:
+            for idx, rep in enumerate(self._reports):
+                if rep.batch_id in frozen_set and not rep.stale_frozen:
+                    updated += 1
+                    self._reports[idx] = replace(
+                        rep,
+                        decision_status="FROZEN_RELEASE",
+                        stale_frozen=True,
+                        rejection_reasons=rep.rejection_reasons + (f"release_switch:{reason}",),
+                    )
+            if self._conn is not None:
+                with self._conn:
+                    for bid in frozen_set:
+                        self._conn.execute(
+                            "UPDATE lube_audit_reports SET stale_frozen = 1, decision_status = 'FROZEN_RELEASE' "
+                            "WHERE batch_id = ?",
+                            (bid,),
+                        )
+        return updated
+
     def list_reports(self, limit: int = 50) -> List[ReconciliationReport]:
         """Return most recent reconciliation reports."""
         with self._lock:

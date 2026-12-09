@@ -16,6 +16,11 @@ from grease_sub_rank.grease_fuzz_bench.service import (
 )
 from grease_sub_rank.grease_rule_wal.service import RuleLedgerStore
 from grease_sub_rank.http_api import create_http_server
+from grease_sub_rank.inspection_release.service import (
+    run_release_benchmark,
+    run_release_demo_workflow,
+    run_release_replay_suite,
+)
 from grease_sub_rank.lube_audit_check.service import AuditJournal, build_audit_overview
 from grease_sub_rank.lube_query_batch.service import build_synthetic_grease_catalog
 
@@ -103,6 +108,41 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--port", type=int, default=8000)
     p_serve.add_argument("--db-path", default=os.environ.get("GREASE_DB_PATH", "/data/grease_rules.db"))
 
+    p_rdemo = sub.add_parser(
+        "release-demo",
+        help="End-to-end inspection-gated mixing-ban release, trial parity, budget, and old-batch rejection demo",
+    )
+    p_rdemo.add_argument("--db-path", default=":memory:")
+    p_rdemo.add_argument("--items", type=int, default=1200)
+    p_rdemo.add_argument("--batch-size", type=int, default=50)
+    p_rdemo.add_argument("--seed", type=int, default=20261209)
+
+    p_release = sub.add_parser(
+        "release",
+        aliases=["release-gate", "inspection-release"],
+        help="Run the inspection-gated rule release workflow demo (alias of release-demo)",
+    )
+    p_release.add_argument("--db-path", default=":memory:")
+    p_release.add_argument("--items", type=int, default=1200)
+    p_release.add_argument("--batch-size", type=int, default=50)
+    p_release.add_argument("--seed", type=int, default=20261209)
+
+    p_rtrial = sub.add_parser(
+        "release-trial",
+        help="New-rule trial with thousand-item large-offset split/shuffle parity and 2x time/memory budget",
+    )
+    p_rtrial.add_argument("--items", type=int, default=1200)
+    p_rtrial.add_argument("--batch-size", type=int, default=50)
+    p_rtrial.add_argument("--seed", type=int, default=42)
+    p_rtrial.add_argument("--no-large-offset", action="store_true", help="Use normal-scale synthetic features")
+
+    p_rreplay = sub.add_parser(
+        "release-replay",
+        aliases=["release-fuzz"],
+        help="Replay inspection coverage release, concurrency, parity/budget, and stale-batch rejection scenarios",
+    )
+    p_rreplay.add_argument("--seed", type=int, default=42)
+
     return parser
 
 
@@ -123,6 +163,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.command in {"fault-replay", "fuzz"}:
         summary = run_fault_replay_suite(seed=args.seed)
+        payload = {
+            "seed": summary.seed,
+            "all_passed": summary.all_passed,
+            "cases": [asdict(c) for c in summary.cases],
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0 if summary.all_passed else 1
+
+    if args.command in {"release-demo", "release", "release-gate", "inspection-release"}:
+        output = run_release_demo_workflow(
+            db_path=args.db_path, items=args.items, batch_size=args.batch_size, seed=args.seed
+        )
+        print(json.dumps(output, ensure_ascii=False, indent=2))
+        return 0 if output.get("release_replay_all_passed") else 1
+
+    if args.command == "release-trial":
+        output = run_release_benchmark(
+            items=args.items,
+            batch_size=args.batch_size,
+            seed=args.seed,
+            large_offset=not args.no_large_offset,
+        )
+        print(json.dumps(output, ensure_ascii=False, indent=2))
+        budget = output["budget"]
+        ok = budget["within_time_budget"] and budget["within_memory_budget"] and budget["batch_invariant"]
+        return 0 if ok else 1
+
+    if args.command in {"release-replay", "release-fuzz"}:
+        summary = run_release_replay_suite(seed=args.seed)
         payload = {
             "seed": summary.seed,
             "all_passed": summary.all_passed,

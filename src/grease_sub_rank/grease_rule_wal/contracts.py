@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Dict, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Dict, Optional, Tuple
 
 
 class VersionConflictError(RuntimeError):
     """Raised when optimistic rule version locking fails during write or commit."""
+
+
+class StaleRuleBatchError(VersionConflictError):
+    """Raised when an unsettled old-rule batch arrives late or is resubmitted after a switch.
+
+    It is a subclass of :class:`VersionConflictError` so the HTTP layer maps it to ``409``.
+    """
 
 
 class RuleNotFoundError(KeyError):
@@ -94,4 +101,131 @@ class RollbackOutcome:
     active_version: int
     invalidated_checkpoints: int
     frozen_batches: Tuple[str, ...]
+    reason: str
+
+
+# ---------------------------------------------------------------------------
+# Inspection-gated release ledger records (送检放行台账)
+# ---------------------------------------------------------------------------
+
+# Lifecycle statuses for release plans.
+RELEASE_PENDING = "PENDING"
+RELEASE_READY = "READY"
+RELEASE_RELEASED = "RELEASED"
+RELEASE_CANCELLED = "CANCELLED"
+
+# Formal inspection batch statuses that count as coverage evidence.
+INSPECTION_RECEIVED = "RECEIVED"
+INSPECTION_TESTED = "TESTED"
+INSPECTION_ACCEPTED = "ACCEPTED"
+INSPECTION_REJECTED = "REJECTED"
+DEFAULT_COUNTED_INSPECTION_STATUSES: Tuple[str, ...] = (
+    INSPECTION_RECEIVED,
+    INSPECTION_TESTED,
+    INSPECTION_ACCEPTED,
+)
+
+# Open rule-batch settlement states.
+OPEN_BATCH_OPEN = "OPEN"
+OPEN_BATCH_SETTLED = "SETTLED"
+OPEN_BATCH_STALE_RELEASE = "STALE_AFTER_RELEASE"
+OPEN_BATCH_STALE_ROLLBACK = "STALE_AFTER_ROLLBACK"
+OPEN_BATCH_REJECTED = "REJECTED"
+FENCED_OPEN_BATCH_STATUSES: Tuple[str, ...] = (
+    OPEN_BATCH_STALE_RELEASE,
+    OPEN_BATCH_STALE_ROLLBACK,
+    OPEN_BATCH_REJECTED,
+)
+
+
+@dataclass(frozen=True)
+class InUseGradeRecord:
+    """A grease grade currently in service whose inspection coverage gates release."""
+
+    grade_id: str
+    grade_name: str
+    nlgi_shard: str
+    target_thickener: str
+    critical: bool
+    registered_at: str
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class FormalInspectionBatchRecord:
+    """One formal inspection submission (正式送检批) recorded in the formal ledger."""
+
+    inspection_batch_id: str
+    grade_id: str
+    release_id: str
+    rule_version_id: int
+    status: str
+    sample_count: int
+    inspector: str
+    result: Dict[str, Any]
+    submitted_at: str
+    received_at: str
+    replayed: bool = False
+
+
+@dataclass(frozen=True)
+class ReleasePlanRecord:
+    """Persistent inspection-coverage-gated rule release plan."""
+
+    release_id: str
+    rule_version_id: int
+    policy_json: str
+    required_grade_ids: Tuple[str, ...]
+    covered_grade_ids: Tuple[str, ...]
+    coverage_ratio: float
+    status: str
+    auto_release: bool
+    reason: str
+    board_json: str
+    created_at: str
+    updated_at: str
+    released_at: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ReleaseAlertRecord:
+    """Persisted mixing-ban alert materialized for a released (or previewed) rule."""
+
+    alert_id: str
+    release_id: str
+    rule_version_id: int
+    severity: str
+    alert_code: str
+    query_id: str
+    grade_id: str
+    target_thickener: str
+    candidate_thickener: str
+    candidate_id: str
+    message: str
+    is_new_ban: bool
+    status: str
+    created_at: str
+
+
+@dataclass(frozen=True)
+class OpenBatchRecord:
+    """Tracked unsettled rule batch that must be fenced when the rule version switches."""
+
+    batch_id: str
+    commit_key: str
+    rule_version_id: int
+    status: str
+    opened_at: str
+    closed_at: Optional[str]
+    detail: str
+
+
+@dataclass(frozen=True)
+class ActivateVersionOutcome:
+    """Result of activating a staged rule version (forward release) and fencing old open batches."""
+
+    previous_version: int
+    active_version: int
+    fenced_batch_ids: Tuple[str, ...]
+    event_type: str
     reason: str

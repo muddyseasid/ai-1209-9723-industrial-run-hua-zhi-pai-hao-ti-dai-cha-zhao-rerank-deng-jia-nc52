@@ -212,6 +212,9 @@ def process_batch_pipeline(
         raise VersionConflictError(f"Expected rule version {expected_version}, active is {active_rule.version_id}")
 
     accepted, manifest = ingest_query_batch(raw_items, batch_id=batch_id, cutoff_ts=cutoff_ts)
+    # Track the batch as unsettled under the rule version it was admitted against; a later
+    # rule release/rollback fences it so late arrival or resubmission is rejected.
+    store.register_open_batch(batch_id=batch_id, commit_key=commit_key, rule_version_id=active_rule.version_id)
     ckpt = store.load_latest_checkpoint(active_rule.version_id)
     init_w, step_idx = (ckpt.weights, ckpt.step_index) if ckpt is not None else (DEFAULT_INIT_WEIGHTS, 0)
 
@@ -219,6 +222,8 @@ def process_batch_pipeline(
     _, merged, step_res, norm_items = _run_execution_mode(accepted, active_rule, batch_id, cutoff_ts, "micro_batch", micro_batch_size, 42, init_w, step_idx)
     max_delta = max(parity.max_feature_delta, parity.max_weight_delta, parity.max_loss_delta)
     gate_eval = evaluate_and_commit_gate(store, batch_id, commit_key, norm_items, merged, step_res, parity_delta=max_delta)
+    if gate_eval.approved:
+        store.settle_open_batch(batch_id)
     audit_rep = record_batch_audit(store, journal, manifest, merged, step_res, gate_eval)
     return {
         "batch_id": batch_id, "rule_version_id": active_rule.version_id,

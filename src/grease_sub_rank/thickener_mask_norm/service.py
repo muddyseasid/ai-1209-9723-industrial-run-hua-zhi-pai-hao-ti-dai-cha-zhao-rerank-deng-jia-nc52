@@ -191,6 +191,21 @@ def compute_masked_feature_stats(
     )
 
 
+def normalize_candidate_sequence(
+    candidates: Sequence[GreaseQueryCandidate],
+    rule: RuleSnapshot,
+    cutoff_ts: int,
+) -> Tuple[NormalizedCandidate, ...]:
+    """Normalize candidates in canonical order without computing masked feature stats.
+
+    The per-candidate scaling/masking is identical to :func:`normalize_candidate_batch`;
+    skipping the Decimal mean/variance statistics keeps read-only trial passes lean while
+    downstream reduction/stepping consume exactly the same normalized rows.
+    """
+    ordered = sorted(candidates, key=lambda c: c.canonical_identity())
+    return tuple(normalize_candidate(c, rule, cutoff_ts) for c in ordered)
+
+
 def normalize_candidate_batch(
     candidates: Sequence[GreaseQueryCandidate],
     rule: RuleSnapshot,
@@ -198,8 +213,7 @@ def normalize_candidate_batch(
     cutoff_ts: int,
 ) -> NormalizedBatchResult:
     """Normalize an entire candidate sequence under rule snapshot and produce masked stats."""
-    ordered = sorted(candidates, key=lambda c: c.canonical_identity())
-    normalized = tuple(normalize_candidate(c, rule, cutoff_ts) for c in ordered)
+    normalized = normalize_candidate_sequence(candidates, rule, cutoff_ts)
     stats = compute_masked_feature_stats(normalized, rule.version_id)
     ban_summary: Dict[str, int] = {}
     for item in normalized:
